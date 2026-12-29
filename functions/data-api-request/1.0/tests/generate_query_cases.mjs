@@ -5,8 +5,8 @@
 //   ./fetch_original.sh                       # the original, at a pinned commit
 //   node generate_query_cases.mjs
 //
-// Left out on purpose, because the Rust step differs there (see the README): a `take` above
-// 200 (the original sends it as is), a query data without `id` (the Rust step adds it), and an
+// Left out on purpose, because the Rust step differs there (see the README): a record or total count with a `take`
+// above 200 (the original sends it as is), a query data without `id` (the Rust step adds it), and an
 // invalid sort order. After regenerating, update EXPECTED_CASES in src/query.rs.
 import fs from "node:fs";
 import step from "./.original/functions/dataApiRequest/1.7/index.mjs";

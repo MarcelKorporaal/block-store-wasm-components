@@ -8,12 +8,11 @@ the ActionsJS `gql` helper), and returns the record, the list of records or the 
 
 **Status:** tested on a canvas against real apps: collections and records with nested relations,
 a record that does not exist (result `null`), Output type total count, filters with variables and
-nested conditions, sorting, paging beyond 200 records (a Take of 500, on the build after the review
-fixes), empty results, errors, and Record and Collection results used in loops and updates.
+nested conditions, sorting, a Take of 500, empty results, errors, and Record and Collection results used in loops and updates.
 
 The canvas tests ran on an earlier build of the interface. Since then the WIT types changed so that
-the Block Store's generated options match `function.json`: enums for Select options, `betty-schema-model`, optional maps. That build has not run on a
-canvas yet.
+the Block Store's generated options match `function.json`: enums for Select options, `betty-schema-model`, optional maps. That earlier build also fetched a
+large Take in pages of 200; it now sends one request. The current build has not run on a canvas yet.
 
 ## Options
 
@@ -22,7 +21,7 @@ canvas yet.
 | Model, Type | Start from one record (`one<Model>`) or a collection (`all<Model>`) |
 | Filter | Data API filter without outer braces, e.g. `id: { eq: {{id}} }`. `{{name}}` inserts a value from Variables. Quote text values yourself: `name: { eq: "{{name}}" }` |
 | Variables | Map of values for `{{name}}` in the filter |
-| Skip, Take | Take defaults to 200 when empty or 0 and is at most 5000. The Data API returns at most 200 records per request (a higher `take` is rejected), so a Take above 200 is fetched in several requests of 200 using Skip, and returned as one list. **Use a unique Sort field for that** (see below) |
+| Skip, Take | Take defaults to 200 when empty or 0 and is at most 5000. The step sends one request |
 | Sort order, Sort field | Sorting is only added when a sort field is given: a property name, or a relation path like `company.name` |
 | Query data | The properties and relations to retrieve, e.g. `name company { id name }`. The record's `id` is always added (see below) |
 | Output type | `results` or `total-count` for a collection; ignored for a record |
@@ -30,11 +29,6 @@ canvas yet.
 
 ## Things to know
 
-- **Paging needs a unique sort.** Every page of 200 is a separate request, so with a non-unique
-  Sort field (say a name that two records share) a record can come back twice or be skipped between
-  two pages. When you give no Sort field, the step sorts by `id` while paging. If you sort on
-  something else, make it unique or add a tie-breaker you control. A Take of 200 or less is a
-  single request and is not affected.
 - **`{{name}}` HTML-escapes the value**, as the ActionsJS step did: `&` becomes `&amp;`, `"`
   becomes `&quot;`, `<` and `>` too. A filter like `name: { eq: "{{name}}" }` with the value
   `A&B` therefore looks for `A&amp;B`. Use `{{{name}}}` or `{{&name}}` to insert the value as it
@@ -62,11 +56,8 @@ The step covers the same use cases. Where it differs on purpose:
 - **Errors fail the step** with the Data API's own message (for example
   `in object 'Webuser' the fields 'ida' are not found.`). The ActionsJS step logged the error and
   then crashed with a TypeError.
-- **Take above 200 works by paging.** The Data API rejects a `take` above 200. The step fetches
-  collection results in batches of 200 (up to 25 requests for 5000 records), sorted by `id` unless
-  you set a Sort field, and returns them as one list; it stops early when the data runs out. Every
-  request counts towards the Data API read-rate limit. For a record or the total count Take has no
-  effect: the request is sent with `take: 200` (the ActionsJS step sent your number).
+- **Take is at most 5000**, the most the Data API returns per request. For a record or the total
+  count the request is sent with a `take` of at most 200 (the ActionsJS step sent your number).
 - **Readable errors for bracket mistakes**, see above. A filter wrapped in one pair of outer
   braces is accepted and unwrapped. Query data is only checked when it is used (not for a total
   count), like the ActionsJS step.
@@ -84,7 +75,7 @@ The step covers the same use cases. Where it differs on purpose:
   requested. An empty Sort order with a Sort field means ascending (the ActionsJS step sent
   `order: undefined`). The model name is trimmed. An invalid Type, Sort order or Output type is an
   error.
-- **A `null` list of results** is an empty list, whether one page or several were fetched.
+- **A `null` list of results** is an empty list.
 - **Templating** is flat: `{{x}}` (HTML-escaped), `{{{x}}}` and `{{&x}}` (raw), `{{! comment}}`,
   dotted paths such as `{{webuser.id}}`, and `{{list.length}}` / `{{list.0}}`. It is a Rust port of
   that part of the `templayed.js` library the ActionsJS step used. **Sections are not supported**

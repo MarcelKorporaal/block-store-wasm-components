@@ -8,11 +8,8 @@ use crate::template;
 
 /// Used when `take` is empty or 0, like the ActionsJS step.
 pub const DEFAULT_TAKE: u32 = 200;
-/// The most records the Data API returns per request: a `take` above this is rejected as an
-/// unsupported request.
-pub const PAGE_SIZE: u32 = 200;
-/// The most records one step run returns, as in the ActionsJS step. A `take` above `PAGE_SIZE` is
-/// fetched in several requests of `PAGE_SIZE` using `skip`.
+/// The most records one step run returns, as in the ActionsJS step. It is also the most the Data
+/// API returns per request.
 pub const MAX_TAKE: u32 = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,17 +108,17 @@ pub fn requested_take(params: &Params) -> u32 {
     }
 }
 
-/// The query for the first (or only) request: at most `PAGE_SIZE` records.
+/// The query for the request. A large Take only matters for a collection of results: for a record
+/// or the total count the request asks for at most `DEFAULT_TAKE`.
 pub fn build_query(params: &Params) -> Result<BuiltQuery, String> {
-    build_page(
-        params,
-        params.skip.unwrap_or(0),
-        requested_take(params).min(PAGE_SIZE),
-    )
-}
-
-/// The query for one request that skips `skip` records and takes `take` (at most `PAGE_SIZE`).
-fn build_page(params: &Params, skip: u32, take: u32) -> Result<BuiltQuery, String> {
+    let take = if params.query_type == QueryType::Collection
+        && params.output_type == OutputType::Results
+    {
+        requested_take(params)
+    } else {
+        requested_take(params).min(DEFAULT_TAKE)
+    };
+    let skip = params.skip.unwrap_or(0);
     let model_name = params.model_name.trim();
     if model_name.is_empty() {
         return Err(String::from("Select a model"));
@@ -292,7 +289,7 @@ pub fn extract_result(
     let value = match (params.query_type, params.output_type) {
         (QueryType::Record, _) => node,
         (QueryType::Collection, OutputType::Results) => match node.get("results") {
-            // `null` is an empty list, whether the step fetched one page or several.
+            // `null` is an empty list.
             Some(Value::Null) => &Value::Array(Vec::new()),
             Some(results) => results,
             None => return Err(String::from("The Data API response has no `results`")),
@@ -306,68 +303,13 @@ pub fn extract_result(
 }
 
 /// Builds the query, sends it with `send`, and returns the requested value as JSON text.
-///
-/// The Data API returns at most `PAGE_SIZE` records per request, so a collection of results with
-/// a larger `take` is fetched page by page (`skip` moves on by one page each time) and returned
-/// as one list. It stops early when a page comes back with fewer records than asked for.
 pub fn run(
     params: &Params,
-    mut send: impl FnMut(&str) -> Result<String, String>,
+    send: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<String, String> {
-    let mut send_query =
-        |built: &BuiltQuery| send(&built.query).map_err(|error| host_error_message(&error));
-
-    let total = requested_take(params);
-    let paged = params.query_type == QueryType::Collection
-        && params.output_type == OutputType::Results
-        && total > PAGE_SIZE;
-
-    // Pages are separate requests, so without a sort order a record can come back twice or not
-    // at all. Sort by id when the developer gave no sort field.
-    let has_sort = params
-        .sort_field
-        .is_some_and(|field| !field.trim().is_empty());
-    let params = if paged && !has_sort {
-        Params {
-            sort_field: Some("id"),
-            ..*params
-        }
-    } else {
-        *params
-    };
-    let params = &params;
-
     let built = build_query(params)?;
-    let response = send_query(&built)?;
-    let first = extract_result(&response, &built, params)?;
-    if !paged {
-        return Ok(first);
-    }
-
-    let mut records = into_list(&first)?;
-    let start = params.skip.unwrap_or(0);
-    // The first request asked for a full page. Keep going while pages come back full.
-    let mut last_page_was_full = records.len() as u32 == PAGE_SIZE;
-    while last_page_was_full && (records.len() as u32) < total {
-        let skip = start
-            .checked_add(records.len() as u32)
-            .ok_or("Skip is too large")?;
-        let page_take = PAGE_SIZE.min(total - records.len() as u32);
-        let built = build_page(params, skip, page_take)?;
-        let response = send_query(&built)?;
-        let page = into_list(&extract_result(&response, &built, params)?)?;
-        last_page_was_full = page.len() as u32 == page_take;
-        records.extend(page);
-    }
-
-    serde_json::to_string(&records).map_err(|error| error.to_string())
-}
-
-fn into_list(json: &str) -> Result<Vec<Value>, String> {
-    match serde_json::from_str(json) {
-        Ok(Value::Array(items)) => Ok(items),
-        _ => Err(String::from("The Data API results are not a list")),
-    }
+    let response = send(&built.query).map_err(|error| host_error_message(&error))?;
+    extract_result(&response, &built, params)
 }
 
 #[cfg(test)]
@@ -447,27 +389,37 @@ mod tests {
     }
 
     #[test]
-    fn the_first_request_takes_at_most_200() {
+    fn take_defaults_to_200_and_is_capped_at_5000() {
         let vars = json!({});
         let mut p = params(&vars);
         for (take, expected) in [
             (None, 200),
             (Some(0), 200),
             (Some(50), 50),
-            (Some(300), 200),
-            (Some(9999), 200),
+            (Some(450), 450),
+            (Some(99_999), 5000),
         ] {
             p.take = take;
+            let query = build_query(&p).unwrap().query;
             assert!(
-                build_query(&p)
-                    .unwrap()
-                    .query
-                    .contains(&format!("take: {expected}")),
+                query.contains(&format!("take: {expected}")),
                 "take {take:?}"
             );
+            assert!(!query.contains("sort"), "take {take:?}");
         }
         p.skip = Some(30);
         assert!(build_query(&p).unwrap().query.contains("skip: 30"));
+    }
+
+    #[test]
+    fn a_record_and_the_total_count_ask_for_at_most_200() {
+        let vars = json!({});
+        let mut p = params(&vars);
+        p.take = Some(5000);
+        p.output_type = OutputType::TotalCount;
+        assert!(build_query(&p).unwrap().query.contains("take: 200"));
+        p.query_type = QueryType::Record;
+        assert!(build_query(&p).unwrap().query.contains("take: 200"));
     }
 
     #[test]
@@ -497,165 +449,6 @@ mod tests {
         assert!(OutputType::parse("count").is_err());
         assert_eq!(SortOrder::parse("").unwrap(), SortOrder::Asc);
         assert!(SortOrder::parse("up").is_err());
-    }
-
-    type ReceivedQueries = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
-
-    /// A fake Data API with `count` records (ids 1..=count) that answers `skip`/`take` queries like
-    /// the real one, including rejecting a `take` above 200. Returns the queries it received.
-    fn fake_data_api(count: u32) -> (impl FnMut(&str) -> Result<String, String>, ReceivedQueries) {
-        fake_data_api_at(0, count)
-    }
-
-    /// Like `fake_data_api`, but the `count` records start at id `first_id + 1`, and requests are
-    /// answered as if they started at skip `first_id`.
-    fn fake_data_api_at(
-        first_id: u32,
-        count: u32,
-    ) -> (impl FnMut(&str) -> Result<String, String>, ReceivedQueries) {
-        let received = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let log = received.clone();
-        let send = move |query: &str| {
-            log.borrow_mut().push(squash(query));
-            let number_after = |label: &str| -> u32 {
-                let rest = &query[query.find(label).unwrap() + label.len()..];
-                rest.trim_start()
-                    .chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse()
-                    .unwrap()
-            };
-            let (skip, take) = (number_after("skip:"), number_after("take:"));
-            if take > 200 {
-                return Err(String::from("unsupported request"));
-            }
-            let offset = skip.saturating_sub(first_id);
-            let results: Vec<Value> = (offset + 1..=count.min(offset + take))
-                .map(|id| json!({ "id": u64::from(first_id) + u64::from(id) }))
-                .collect();
-            Ok(json!({ "data": { "allWebuser": { "results": results } } }).to_string())
-        };
-        (send, received)
-    }
-
-    fn ids(json: &str) -> Vec<u64> {
-        serde_json::from_str::<Vec<Value>>(json)
-            .unwrap()
-            .iter()
-            .map(|record| record["id"].as_u64().unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn a_take_above_200_is_fetched_in_pages_of_200() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(450);
-        let (send, received) = fake_data_api(1000);
-        let result = run(&p, send).unwrap();
-
-        assert_eq!(ids(&result), (1..=450).collect::<Vec<_>>());
-        let queries = received.borrow();
-        assert_eq!(queries.len(), 3);
-        assert!(queries[0].contains("skip: 0, take: 200"), "{}", queries[0]);
-        assert!(
-            queries[1].contains("skip: 200, take: 200"),
-            "{}",
-            queries[1]
-        );
-        assert!(queries[2].contains("skip: 400, take: 50"), "{}", queries[2]);
-    }
-
-    #[test]
-    fn paging_starts_at_the_given_skip() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.skip = Some(30);
-        p.take = Some(300);
-        let (send, received) = fake_data_api(1000);
-        let result = run(&p, send).unwrap();
-
-        assert_eq!(ids(&result), (31..=330).collect::<Vec<_>>());
-        let queries = received.borrow();
-        assert!(queries[0].contains("skip: 30, take: 200"), "{}", queries[0]);
-        assert!(
-            queries[1].contains("skip: 230, take: 100"),
-            "{}",
-            queries[1]
-        );
-    }
-
-    #[test]
-    fn paging_stops_when_the_data_runs_out() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(1000);
-        let (send, received) = fake_data_api(250);
-        assert_eq!(ids(&run(&p, send).unwrap()).len(), 250);
-        assert_eq!(received.borrow().len(), 2);
-
-        // Exactly a multiple of the page size: one extra, empty request to find out.
-        let (send, received) = fake_data_api(400);
-        assert_eq!(ids(&run(&p, send).unwrap()).len(), 400);
-        assert_eq!(received.borrow().len(), 3);
-    }
-
-    #[test]
-    fn up_to_200_records_take_a_single_request() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        for take in [None, Some(0), Some(1), Some(200)] {
-            p.take = take;
-            let (send, received) = fake_data_api(1000);
-            let result = run(&p, send).unwrap();
-            assert_eq!(
-                ids(&result).len(),
-                take.filter(|t| *t > 0).unwrap_or(200) as usize
-            );
-            assert_eq!(received.borrow().len(), 1);
-        }
-    }
-
-    #[test]
-    fn take_is_capped_at_5000_records_in_25_requests() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(99_999);
-        let (send, received) = fake_data_api(100_000);
-        assert_eq!(ids(&run(&p, send).unwrap()).len(), 5000);
-        assert_eq!(received.borrow().len(), 25);
-    }
-
-    #[test]
-    fn total_count_and_records_never_ask_for_more_than_200() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(5000);
-        p.output_type = OutputType::TotalCount;
-        let built = build_query(&p).unwrap();
-        assert!(built.query.contains("take: 200"), "{}", built.query);
-        p.query_type = QueryType::Record;
-        assert!(build_query(&p).unwrap().query.contains("take: 200"));
-    }
-
-    #[test]
-    fn an_error_on_a_later_page_fails_the_step() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(500);
-        let mut calls = 0;
-        let error = run(&p, |_| {
-            calls += 1;
-            if calls == 1 {
-                let results: Vec<Value> = (1..=200).map(|id| json!({ "id": id })).collect();
-                Ok(json!({ "data": { "allWebuser": { "results": results } } }).to_string())
-            } else {
-                Err(String::from(r#"{"errors":[{"message":"timeout"}]}"#))
-            }
-        })
-        .unwrap_err();
-        assert_eq!(error, "timeout");
     }
 
     fn run_with(response: &str, p: &Params) -> Result<String, String> {
@@ -1029,57 +822,13 @@ mod tests {
     }
 
     #[test]
-    fn null_results_are_an_empty_list_for_one_page_and_for_several() {
+    fn null_results_are_an_empty_list() {
         let vars = json!({});
         let null_results =
             |_: &str| Ok(json!({ "data": { "allWebuser": { "results": null } } }).to_string());
         let mut p = params(&vars);
-        p.take = Some(50);
-        assert_eq!(run(&p, null_results).unwrap(), "[]");
         p.take = Some(500);
         assert_eq!(run(&p, null_results).unwrap(), "[]");
-    }
-
-    #[test]
-    fn a_skip_that_overflows_is_an_error_not_a_panic() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.skip = Some(u32::MAX - 5);
-        p.take = Some(500);
-        let (send, _) = fake_data_api_at(u32::MAX - 5, 1000);
-        assert_eq!(run(&p, send).unwrap_err(), "Skip is too large");
-    }
-
-    #[test]
-    fn paging_without_a_sort_field_sorts_by_id_so_pages_do_not_overlap() {
-        let vars = json!({});
-        let mut p = params(&vars);
-        p.take = Some(450);
-        let (send, received) = fake_data_api(1000);
-        run(&p, send).unwrap();
-        assert!(
-            received
-                .borrow()
-                .iter()
-                .all(|query| query.contains("sort: { order: ASC, field: id }"))
-        );
-
-        // A sort field the developer chose is kept, and a single page gets no sort at all.
-        p.sort_field = Some("name");
-        let (send, received) = fake_data_api(1000);
-        run(&p, send).unwrap();
-        assert!(
-            received
-                .borrow()
-                .iter()
-                .all(|query| query.contains("field: name }"))
-        );
-
-        p.sort_field = None;
-        p.take = Some(100);
-        let (send, received) = fake_data_api(1000);
-        run(&p, send).unwrap();
-        assert!(!received.borrow()[0].contains("sort"));
     }
 
     /// The query the original ActionsJS step 1.7 builds (see tests/generate_query_cases.mjs).
