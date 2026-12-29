@@ -35,6 +35,7 @@ fn validates_a_token_through_a_real_component_instance() {
             &token,
             "https://issuer.example",
             "my-client-id",
+            None,
         )
         .unwrap()
         .unwrap();
@@ -64,6 +65,7 @@ fn fails_on_issuer_mismatch_through_a_real_component_instance() {
             &token,
             "https://issuer.example",
             "my-client-id",
+            None,
         )
         .unwrap()
         .unwrap_err();

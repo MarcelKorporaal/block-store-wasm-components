@@ -70,6 +70,7 @@ impl Guest for InspectIdToken {
         id_token: String,
         expected_issuer: String,
         expected_audience: String,
+        _schema_model: Option<String>,
     ) -> Result<String, String> {
         let (claims, decoded_text) = decode_payload(&id_token)?;
 
@@ -126,6 +127,7 @@ mod tests {
             token,
             String::from("https://issuer.example"),
             String::from("my-client-id"),
+            None,
         )
         .unwrap();
 
@@ -148,6 +150,7 @@ mod tests {
             token,
             String::from("https://issuer.example"),
             String::from("my-client-id"),
+            None,
         )
         .unwrap();
     }
@@ -167,6 +170,7 @@ mod tests {
             token,
             String::from("https://issuer.example"),
             String::from("my-client-id"),
+            None,
         )
         .unwrap_err();
 
@@ -189,6 +193,7 @@ mod tests {
             token,
             String::from("https://issuer.example"),
             String::from("my-client-id"),
+            None,
         )
         .unwrap_err();
 
@@ -201,6 +206,7 @@ mod tests {
             String::from("not-a-jwt"),
             String::from("https://issuer.example"),
             String::from("my-client-id"),
+            None,
         )
         .unwrap_err();
 

@@ -12,3 +12,7 @@ wit-bindgen = "0.58.0"
 wasmtime-testing-helper = { git = "https://github.com/bettyblocks/wasmtime-testing-helper" }
 proptest = "1.11.0"
 base64 = "0.22"
+chrono = { version = "0.4.45", default-features = false, features = ["alloc"] }
+rust_xlsxwriter = { version = "0.103.0", default-features = false }
+wstd = "0.6"
+zip = { version = "9.8.1", default-features = false }

@@ -47,7 +47,7 @@
       "meta": {
         "type": "SchemaModel"
       },
-      "name": "schemaModel",
+      "name": "schema-model",
       "label": "Schema Model",
       "info": "Optionally type the claims output so later steps can bind directly to fields like claims.email"
     },
@@ -60,7 +60,7 @@
         "output": {
           "anyOf": [
             { "type": "Text" },
-            { "type": "Object", "schemaModel": "schemaModel" }
+            { "type": "Object", "schema-model": "schema-model" }
           ]
         }
       },

@@ -1,0 +1,80 @@
+package betty-blocks:import-records@1.0.1;
+
+interface import-records {
+    use betty-blocks-types:data-api/data-api@3.0.0.{helper-context};
+    // types@3.2.0 for betty-unique-by; helper-context comes from data-api@3.0.0, which uses 3.0.0.
+    use betty-blocks-types:types/types@3.2.0.{betty-model, betty-unique-by, betty-value};
+
+    // Map options arrive as a JSON string.
+    type json-string = string;
+
+    // The Select options are enums: each value in function.json is a case name here, the
+    // convention of the native HTTP step's betty-http-method enum. A case name is kebab-case
+    // words and cannot be a symbol, so the delimiter values are names (`comma`, not `,`).
+    enum file-type {
+        csv,
+        excel,
+    }
+
+    // `auto` picks the character that splits the header row into the most columns.
+    enum delimiter {
+        auto,
+        semicolon,
+        comma,
+        pipe,
+        tab,
+    }
+
+    // Which columns must be in the file. `required`: the columns whose key ends in `*`.
+    // `mapped`: every column of the Import and Update mapping. `exact`: every mapped column, and
+    // no other columns in the file.
+    enum column-check {
+        off,
+        required,
+        mapped,
+        exact,
+    }
+
+    // The outputs: field names match the Output option names in function.json. Plain strings,
+    // never option<string> (an option in an output fails at execution). The record name
+    // `betty-flat-output` makes wit-ui-generator, which matches it by name, give each field its
+    // own output (as in prompt-call), instead of one opaque object.
+    record betty-flat-output {
+        // The summary of what was written (all zero when the columns do not match).
+        %result: string,
+        // Empty when the columns match. Otherwise a message for the user; nothing was imported.
+        column-errors: string,
+    }
+
+    // Parameter names match the option names in function.json one-to-one (bb functions validate
+    // does not check this). `helper-context` is injected by the platform and is not an option.
+    import-records: func(
+        helper-context: helper-context,
+        // A Value option: a file (`{"name", "url"}`) or text (a URL), as JSON.
+        file: betty-value,
+        file-type: file-type,
+        delimiter: delimiter,
+        model: betty-model,
+        import-mapping: json-string,
+        // Not required: empty is the same as no mapping.
+        format-mapping: option<json-string>,
+        default-mapping: option<json-string>,
+        deduplicate: option<bool>,
+        // A Property option of the Import model: the selected property, with its name and kind.
+        // `betty-unique-by` (a `list<betty-property-path>`) is the type wit-ui-generator turns into
+        // a Property option on the `model` option, as for native Upsert's Unique By; a plain
+        // `list<betty-property-path>` becomes a generic Value with its own schema model. An option:
+        // with no property selected the platform passes null, which a plain list cannot take (the
+        // action fails before the step runs: `can't access property "length", vec26 is null`).
+        unique-property: option<betty-unique-by>,
+        update-mapping: option<json-string>,
+        column-check: column-check,
+    ) -> result<betty-flat-output, string>;
+}
+
+world import-records-world {
+    import betty-blocks-types:data-api/data-api@3.0.0;
+    import betty-blocks-types:types/types@3.2.0;
+
+    export import-records;
+}
